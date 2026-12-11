@@ -7,8 +7,6 @@ import (
 	"github.com/sagernet/quic-go/internal/utils"
 	"github.com/sagernet/quic-go/internal/utils/ringbuffer"
 	"github.com/sagernet/quic-go/internal/wire"
-	"github.com/sagernet/quic-go/qlog"
-	"github.com/sagernet/quic-go/qlogwriter"
 )
 
 const (
@@ -30,18 +28,16 @@ type datagramQueue struct {
 
 	hasData func()
 
-	logger  utils.Logger
-	qlogger qlogwriter.Recorder
+	logger utils.Logger
 }
 
-func newDatagramQueue(hasData func(), logger utils.Logger, qlogger qlogwriter.Recorder) *datagramQueue {
+func newDatagramQueue(hasData func(), logger utils.Logger) *datagramQueue {
 	return &datagramQueue{
 		hasData: hasData,
 		rcvd:    make(chan struct{}, 1),
 		sent:    make(chan struct{}, 1),
 		closed:  make(chan struct{}),
 		logger:  logger,
-		qlogger: qlogger,
 	}
 }
 
@@ -52,14 +48,6 @@ func (h *datagramQueue) Add(f *wire.DatagramFrame) error {
 	h.sendMx.Lock()
 
 	for {
-		// don't queue frames after the connection is closed
-		select {
-		case <-h.closed:
-			h.sendMx.Unlock()
-			return h.closeErr
-		default:
-		}
-
 		if h.sendQueue.Len() < maxDatagramSendQueueLen {
 			h.sendQueue.PushBack(f)
 			h.sendMx.Unlock()
@@ -67,11 +55,10 @@ func (h *datagramQueue) Add(f *wire.DatagramFrame) error {
 			return nil
 		}
 		select {
-		case <-h.sent: // drain any stale notification, so we don't wake up immediately below
+		case <-h.sent: // drain the queue so we don't loop immediately
 		default:
 		}
 		h.sendMx.Unlock()
-		// The queue is full. Wait until a frame is dequeued.
 		select {
 		case <-h.closed:
 			return h.closeErr
@@ -117,26 +104,13 @@ func (h *datagramQueue) HandleDatagramFrame(f *wire.DatagramFrame) {
 		}
 	}
 	h.rcvMx.Unlock()
-
-	if !queued {
-		if h.logger.Debug() {
-			h.logger.Debugf("Discarding received DATAGRAM frame (%d bytes payload)", len(f.Data))
-		}
-		if h.qlogger != nil {
-			h.qlogger.RecordEvent(qlog.DatagramDropped{
-				Direction: qlog.DirectionReceiving,
-				Raw:       qlog.RawInfo{Length: len(f.Data), PayloadLength: qlog.OmitLength},
-				Trigger:   "buffer_full",
-			})
-		}
+	if !queued && h.logger.Debug() {
+		h.logger.Debugf("Discarding received DATAGRAM frame (%d bytes payload)", len(f.Data))
 	}
 }
 
 // Receive gets a received DATAGRAM frame.
 func (h *datagramQueue) Receive(ctx context.Context) ([]byte, error) {
-	if err := context.Cause(ctx); err != nil {
-		return nil, err
-	}
 	for {
 		h.rcvMx.Lock()
 		if len(h.rcvQueue) > 0 {
@@ -152,7 +126,7 @@ func (h *datagramQueue) Receive(ctx context.Context) ([]byte, error) {
 		case <-h.closed:
 			return nil, h.closeErr
 		case <-ctx.Done():
-			return nil, context.Cause(ctx)
+			return nil, ctx.Err()
 		}
 	}
 }

@@ -39,10 +39,13 @@ func parseConnectionCloseFrame(b []byte, typ FrameType, _ protocol.Version) (*Co
 		return nil, 0, replaceUnexpectedEOF(err)
 	}
 	b = b[l:]
-	if reasonPhraseLen > uint64(len(b)) {
+	if int(reasonPhraseLen) > len(b) {
 		return nil, 0, io.EOF
 	}
-	f.ReasonPhrase = string(b[:reasonPhraseLen])
+
+	reasonPhrase := make([]byte, reasonPhraseLen)
+	copy(reasonPhrase, b)
+	f.ReasonPhrase = string(reasonPhrase)
 	return f, startLen - len(b) + int(reasonPhraseLen), nil
 }
 

@@ -3,7 +3,6 @@ package congestion
 import (
 	"time"
 
-	congestionInternal "github.com/sagernet/quic-go/internal/congestion"
 	"github.com/sagernet/quic-go/internal/protocol"
 	"github.com/sagernet/quic-go/monotime"
 )
@@ -16,7 +15,7 @@ type (
 // Expose some constants from protocol that congestion control algorithms may need.
 const (
 	InitialPacketSize          = protocol.InitialPacketSize
-	MinPacingDelay             = congestionInternal.MinPacingDelay
+	MinPacingDelay             = protocol.MinPacingDelay
 	MaxPacketBufferSize        = protocol.MaxPacketBufferSize
 	MinInitialPacketSize       = protocol.MinInitialPacketSize
 	MaxCongestionWindowPackets = protocol.MaxCongestionWindowPackets

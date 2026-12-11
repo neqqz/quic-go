@@ -10,26 +10,33 @@ import (
 
 const maxBurstSizePackets = 10
 
-// MinPacingDelay is the minimum duration that is used for packet pacing
-// If the packet packing frequency is higher, multiple packets might be sent at once.
-// Example: For a packet pacing delay of 200μs, we would send 5 packets at once, wait for 1ms, and so forth.
-const MinPacingDelay = time.Millisecond
-
 // The pacer implements a token bucket pacing algorithm.
 type pacer struct {
-	budgetAtLastSent protocol.ByteCount
-	maxDatagramSize  protocol.ByteCount
-	lastSentTime     monotime.Time
+	budgetAtLastSent  protocol.ByteCount
+	maxDatagramSize   protocol.ByteCount
+	lastSentTime      monotime.Time
+	adjustedBandwidth func() uint64 // in bytes/s
 }
 
-func newPacer(maxDatagramSize protocol.ByteCount) *pacer {
-	return &pacer{
-		maxDatagramSize: maxDatagramSize,
+func newPacer(getBandwidth func() Bandwidth) *pacer {
+	p := &pacer{
+		maxDatagramSize: initialMaxDatagramSize,
+		adjustedBandwidth: func() uint64 {
+			// Bandwidth is in bits/s. We need the value in bytes/s.
+			bw := uint64(getBandwidth() / BytesPerSecond)
+			// Use a slightly higher value than the actual measured bandwidth.
+			// RTT variations then won't result in under-utilization of the congestion window.
+			// Ultimately, this will result in sending packets as acknowledgments are received rather than when timers fire,
+			// provided the congestion window is fully utilized and acknowledgments arrive at regular intervals.
+			return bw * 5 / 4
+		},
 	}
+	p.budgetAtLastSent = p.maxBurstSize()
+	return p
 }
 
-func (p *pacer) SentPacket(sendTime monotime.Time, size protocol.ByteCount, rate bandwidth) {
-	budget := p.Budget(sendTime, rate)
+func (p *pacer) SentPacket(sendTime monotime.Time, size protocol.ByteCount) {
+	budget := p.Budget(sendTime)
 	if size >= budget {
 		p.budgetAtLastSent = 0
 	} else {
@@ -38,39 +45,38 @@ func (p *pacer) SentPacket(sendTime monotime.Time, size protocol.ByteCount, rate
 	p.lastSentTime = sendTime
 }
 
-func (p *pacer) Budget(now monotime.Time, rate bandwidth) protocol.ByteCount {
+func (p *pacer) Budget(now monotime.Time) protocol.ByteCount {
 	if p.lastSentTime.IsZero() {
-		return p.maxBurstSize(rate)
+		return p.maxBurstSize()
 	}
 	delta := now.Sub(p.lastSentTime)
 	var added protocol.ByteCount
 	if delta > 0 {
-		added = p.timeScaledBandwidth(delta, rate)
+		added = p.timeScaledBandwidth(uint64(delta.Nanoseconds()))
 	}
 	budget := p.budgetAtLastSent + added
 	if added > 0 && budget < p.budgetAtLastSent {
 		budget = protocol.MaxByteCount
 	}
-	return min(p.maxBurstSize(rate), budget)
+	return min(p.maxBurstSize(), budget)
 }
 
-func (p *pacer) maxBurstSize(rate bandwidth) protocol.ByteCount {
+func (p *pacer) maxBurstSize() protocol.ByteCount {
 	return max(
-		p.timeScaledBandwidth(MinPacingDelay+protocol.TimerGranularity, rate),
+		p.timeScaledBandwidth(uint64((protocol.MinPacingDelay + protocol.TimerGranularity).Nanoseconds())),
 		maxBurstSizePackets*p.maxDatagramSize,
 	)
 }
 
 // timeScaledBandwidth calculates the number of bytes that may be sent within
-// a given duration, based on the current pacing rate.
+// a given time interval (ns nanoseconds), based on the current bandwidth estimate.
 // It caps the scaled value to the maximum allowed burst and handles overflows.
-func (p *pacer) timeScaledBandwidth(d time.Duration, rate bandwidth) protocol.ByteCount {
-	bw := uint64(rate / bytesPerSecond)
+func (p *pacer) timeScaledBandwidth(ns uint64) protocol.ByteCount {
+	bw := p.adjustedBandwidth()
 	if bw == 0 {
 		return 0
 	}
 	const nsPerSecond = 1e9
-	ns := uint64(d)
 	maxBurst := maxBurstSizePackets * p.maxDatagramSize
 	var scaled protocol.ByteCount
 	if ns > math.MaxUint64/bw {
@@ -83,12 +89,12 @@ func (p *pacer) timeScaledBandwidth(d time.Duration, rate bandwidth) protocol.By
 
 // TimeUntilSend returns when the next packet should be sent.
 // It returns zero if a packet can be sent immediately.
-func (p *pacer) TimeUntilSend(rate bandwidth) monotime.Time {
-	if p.lastSentTime.IsZero() || p.budgetAtLastSent >= p.maxDatagramSize {
+func (p *pacer) TimeUntilSend() monotime.Time {
+	if p.budgetAtLastSent >= p.maxDatagramSize {
 		return 0
 	}
 	diff := 1e9 * uint64(p.maxDatagramSize-p.budgetAtLastSent)
-	bw := uint64(rate / bytesPerSecond)
+	bw := p.adjustedBandwidth()
 	// We might need to round up this value.
 	// Otherwise, we might have a budget (slightly) smaller than the datagram size when the timer expires.
 	d := diff / bw
@@ -96,7 +102,7 @@ func (p *pacer) TimeUntilSend(rate bandwidth) monotime.Time {
 	if diff%bw > 0 {
 		d++
 	}
-	return p.lastSentTime.Add(max(MinPacingDelay, time.Duration(d)*time.Nanosecond))
+	return p.lastSentTime.Add(max(protocol.MinPacingDelay, time.Duration(d)*time.Nanosecond))
 }
 
 func (p *pacer) SetMaxDatagramSize(s protocol.ByteCount) {

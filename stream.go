@@ -26,14 +26,9 @@ var errDeadline net.Error = &deadlineError{}
 type streamSender interface {
 	onHasConnectionData()
 	onHasStreamData(protocol.StreamID, *SendStream)
-	onHasStreamRetransmission(protocol.StreamID, *SendStream)
 	onHasStreamControlFrame(protocol.StreamID, streamControlFrameGetter)
-	updateStreamPriority(protocol.StreamID)
-	recordStreamPriorityUpdated(protocol.StreamID, int8, bool)
 	// must be called without holding the mutex that is acquired by closeForShutdown
 	onStreamCompleted(protocol.StreamID)
-	// must be called without holding the mutex that is acquired by closeForShutdown
-	onStreamCreditReleased(protocol.StreamID)
 }
 
 // Each of the both stream halves gets its own uniStreamSender.
@@ -114,12 +109,6 @@ func (s *Stream) StreamID() StreamID {
 	return s.sendStr.StreamID()
 }
 
-// SetPriority sets the scheduling priority for data sent on the stream.
-// See [SendStream.SetPriority] for details.
-func (s *Stream) SetPriority(urgency int8, incremental bool) {
-	s.sendStr.SetPriority(urgency, incremental)
-}
-
 // Read reads data from the stream.
 // Read can be made to time out using [Stream.SetReadDeadline] and [Stream.SetDeadline].
 // If the stream was canceled, the error is a [StreamError].
@@ -129,9 +118,9 @@ func (s *Stream) Read(p []byte) (int, error) {
 
 // Peek fills b with stream data, without consuming the stream data.
 // It blocks until len(b) bytes are available, or an error occurs.
-// It respects the stream deadline set by [Stream.SetReadDeadline].
+// It respects the stream deadline set by SetReadDeadline.
 // If the stream ends before len(b) bytes are available,
-// it returns the number of bytes peeked along with [io.EOF].
+// it returns the number of bytes peeked along with io.EOF.
 func (s *Stream) Peek(b []byte) (int, error) {
 	return s.receiveStr.Peek(b)
 }
@@ -139,7 +128,6 @@ func (s *Stream) Peek(b []byte) (int, error) {
 // Write writes data to the stream.
 // Write can be made to time out using [Stream.SetWriteDeadline] or [Stream.SetDeadline].
 // If the stream was canceled, the error is a [StreamError].
-// If the stream was closed, the error is [ErrStreamClosed].
 func (s *Stream) Write(p []byte) (int, error) {
 	return s.sendStr.Write(p)
 }
@@ -196,14 +184,6 @@ func (s *Stream) Close() error {
 	return s.sendStr.Close()
 }
 
-// ReleaseStreamCredit allows the peer to open a new stream in place of this one,
-// once both directions of the stream have completed.
-// See [ReceiveStream.ReleaseStreamCredit] for more details.
-// For streams opened by us, it is a no-op.
-func (s *Stream) ReleaseStreamCredit() {
-	s.sender.onStreamCreditReleased(s.StreamID())
-}
-
 func (s *Stream) handleResetStreamFrame(frame *wire.ResetStreamFrame, rcvTime monotime.Time) error {
 	return s.receiveStr.handleResetStreamFrame(frame, rcvTime)
 }
@@ -224,33 +204,32 @@ func (s *Stream) enableResetStreamAt() {
 	s.sendStr.enableResetStreamAt()
 }
 
-func (s *Stream) popStreamFrame(maxBytes protocol.ByteCount, v protocol.Version) (ackhandler.StreamFrame, *wire.StreamDataBlockedFrame, sendState) {
+func (s *Stream) popStreamFrame(maxBytes protocol.ByteCount, v protocol.Version) (_ ackhandler.StreamFrame, _ *wire.StreamDataBlockedFrame, hasMore bool) {
 	return s.sendStr.popStreamFrame(maxBytes, v)
 }
 
 func (s *Stream) getControlFrame(now monotime.Time) (_ ackhandler.Frame, ok, hasMore bool) {
-	f, ok, sendHasMore := s.sendStr.getControlFrame(now)
+	f, ok, _ := s.sendStr.getControlFrame(now)
 	if ok {
 		return f, true, true
 	}
-	f, ok, hasMore = s.receiveStr.getControlFrame(now)
-	return f, ok, hasMore || sendHasMore
+	return s.receiveStr.getControlFrame(now)
 }
 
-// SetReadDeadline sets the deadline for future [Stream.Read] calls.
+// SetReadDeadline sets the deadline for future Read calls.
 // See [ReceiveStream.SetReadDeadline] for more details.
 func (s *Stream) SetReadDeadline(t time.Time) error {
 	return s.receiveStr.SetReadDeadline(t)
 }
 
-// SetWriteDeadline sets the deadline for future [Stream.Write] calls.
+// SetWriteDeadline sets the deadline for future Write calls.
 // See [SendStream.SetWriteDeadline] for more details.
 func (s *Stream) SetWriteDeadline(t time.Time) error {
 	return s.sendStr.SetWriteDeadline(t)
 }
 
 // SetDeadline sets the read and write deadlines associated with the stream.
-// It is equivalent to calling both [Stream.SetReadDeadline] and [Stream.SetWriteDeadline].
+// It is equivalent to calling both SetReadDeadline and SetWriteDeadline.
 func (s *Stream) SetDeadline(t time.Time) error {
 	_ = s.receiveStr.SetReadDeadline(t) // SetReadDeadline never errors
 	_ = s.sendStr.SetWriteDeadline(t)   // SetWriteDeadline never errors

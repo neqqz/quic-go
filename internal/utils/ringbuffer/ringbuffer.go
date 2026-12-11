@@ -1,44 +1,48 @@
 package ringbuffer
 
-// RingBuffer is a growable FIFO queue that reuses its backing storage.
-// The slice length stores the queue length, so wrapped positions are accessed by reslicing to capacity.
+// A RingBuffer is a ring buffer.
+// It acts as a heap that doesn't cause any allocations.
 type RingBuffer[T any] struct {
-	ring    []T // len is the number of queued elements; cap is the storage size
-	headPos int // index of the first element in the full backing storage
+	ring             []T
+	headPos, tailPos int
+	full             bool
 }
 
 // Init preallocates a buffer with a certain size.
 func (r *RingBuffer[T]) Init(size int) {
-	r.ring = make([]T, 0, size)
-	r.headPos = 0
+	r.ring = make([]T, size)
 }
 
 // Len returns the number of elements in the ring buffer.
 func (r *RingBuffer[T]) Len() int {
-	return len(r.ring)
+	if r.full {
+		return len(r.ring)
+	}
+	if r.tailPos >= r.headPos {
+		return r.tailPos - r.headPos
+	}
+	return r.tailPos - r.headPos + len(r.ring)
 }
 
 // Empty says if the ring buffer is empty.
 func (r *RingBuffer[T]) Empty() bool {
-	return len(r.ring) == 0
+	return !r.full && r.headPos == r.tailPos
 }
 
 // PushBack adds a new element.
 // If the ring buffer is full, its capacity is increased first.
 func (r *RingBuffer[T]) PushBack(t T) {
-	if len(r.ring) == cap(r.ring) {
+	if r.full || len(r.ring) == 0 {
 		r.grow()
 	}
-	tailPos := r.headPos + len(r.ring)
-	if tailPos >= cap(r.ring) {
-		// both values in the sum are smaller than cap, so one subtraction wraps the index
-		tailPos -= cap(r.ring)
+	r.ring[r.tailPos] = t
+	r.tailPos++
+	if r.tailPos == len(r.ring) {
+		r.tailPos = 0
 	}
-	// r.ring's length is the element count, so tailPos may be beyond it after a wrap.
-	// Grow the length before temporarily exposing the whole backing array; this order
-	// lets the compiler eliminate a bounds check.
-	r.ring = r.ring[:len(r.ring)+1]
-	r.ring[:cap(r.ring)][tailPos] = t
+	if r.tailPos == r.headPos {
+		r.full = true
+	}
 }
 
 // PopFront returns the next element.
@@ -46,15 +50,13 @@ func (r *RingBuffer[T]) PushBack(t T) {
 // callers might need to check if there are elements in the buffer first.
 func (r *RingBuffer[T]) PopFront() T {
 	if r.Empty() {
-		panic("github.com/sagernet/quic-go/internal/utils/ringbuffer: pop from an empty queue")
+		panic("github.com/quic-go/quic-go/internal/utils/ringbuffer: pop from an empty queue")
 	}
-	// Shrink first. The backing storage remains accessible through cap,
-	// and this ordering avoids an extra bounds check.
-	r.ring = r.ring[:len(r.ring)-1]
-	t := r.ring[:cap(r.ring)][r.headPos]
-	clear(r.ring[:cap(r.ring)][r.headPos : r.headPos+1])
+	r.full = false
+	t := r.ring[r.headPos]
+	r.ring[r.headPos] = *new(T)
 	r.headPos++
-	if r.headPos == cap(r.ring) {
+	if r.headPos == len(r.ring) {
 		r.headPos = 0
 	}
 	return t
@@ -65,28 +67,30 @@ func (r *RingBuffer[T]) PopFront() T {
 // callers might need to check if there are elements in the buffer first.
 func (r *RingBuffer[T]) PeekFront() T {
 	if r.Empty() {
-		panic("github.com/sagernet/quic-go/internal/utils/ringbuffer: peek from an empty queue")
+		panic("github.com/quic-go/quic-go/internal/utils/ringbuffer: peek from an empty queue")
 	}
-	return r.ring[:cap(r.ring)][r.headPos]
+	return r.ring[r.headPos]
 }
 
-// grow doubles the storage and copies the queued elements into FIFO order.
+// Grow the maximum size of the queue.
+// This method assume the queue is full.
 func (r *RingBuffer[T]) grow() {
 	oldRing := r.ring
-	newSize := cap(oldRing) * 2
+	newSize := len(oldRing) * 2
 	if newSize == 0 {
 		newSize = 1
 	}
-	newRing := make([]T, len(oldRing), newSize)
-	headLen := copy(newRing, oldRing[r.headPos:])
-	copy(newRing[headLen:], oldRing[:r.headPos])
-	r.ring = newRing
-	r.headPos = 0
+	r.ring = make([]T, newSize)
+	headLen := copy(r.ring, oldRing[r.headPos:])
+	copy(r.ring[headLen:], oldRing[:r.headPos])
+	r.headPos, r.tailPos, r.full = 0, len(oldRing), false
 }
 
-// Clear removes all elements while retaining the allocated storage.
+// Clear removes all elements.
 func (r *RingBuffer[T]) Clear() {
-	clear(r.ring[:cap(r.ring)])
-	r.ring = r.ring[:0]
-	r.headPos = 0
+	var zeroValue T
+	for i := range r.ring {
+		r.ring[i] = zeroValue
+	}
+	r.headPos, r.tailPos, r.full = 0, 0, false
 }

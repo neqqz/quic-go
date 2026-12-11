@@ -24,11 +24,11 @@ func init() {
 		return
 	}
 	for _, d := range info.Deps {
-		if d.Path == "github.com/sagernet/quic-go" {
+		if d.Path == "github.com/quic-go/quic-go" {
 			quicGoVersion = d.Version
 			if d.Replace != nil {
 				if len(d.Replace.Version) > 0 {
-					quicGoVersion = d.Replace.Version
+					quicGoVersion = d.Version
 				} else {
 					quicGoVersion += " (replaced)"
 				}
@@ -52,7 +52,7 @@ func (h *encoderHelper) WriteToken(t jsontext.Token) {
 
 type traceHeader struct {
 	VantagePointType string
-	GroupID          ConnectionID
+	GroupID          *ConnectionID
 	ReferenceTime    time.Time
 	EventSchemas     []string
 }
@@ -66,6 +66,8 @@ func (l traceHeader) Encode(enc *jsontext.Encoder) error {
 	h.WriteToken(jsontext.String("application/qlog+json-seq"))
 	h.WriteToken(jsontext.String("title"))
 	h.WriteToken(jsontext.String("quic-go qlog"))
+	h.WriteToken(jsontext.String("code_version"))
+	h.WriteToken(jsontext.String(quicGoVersion))
 
 	h.WriteToken(jsontext.String("trace"))
 	// trace
@@ -87,20 +89,10 @@ func (l traceHeader) Encode(enc *jsontext.Encoder) error {
 	// -- end vantage_point
 	h.WriteToken(jsontext.EndObject)
 
-	h.WriteToken(jsontext.String("implementation"))
-	// -- implementation
-	h.WriteToken(jsontext.BeginObject)
-	h.WriteToken(jsontext.String("name"))
-	h.WriteToken(jsontext.String("quic-go"))
-	h.WriteToken(jsontext.String("version"))
-	h.WriteToken(jsontext.String(quicGoVersion))
-	// -- end implementation
-	h.WriteToken(jsontext.EndObject)
-
 	h.WriteToken(jsontext.String("common_fields"))
 	// -- common_fields
 	h.WriteToken(jsontext.BeginObject)
-	if l.GroupID.Valid() {
+	if l.GroupID != nil {
 		h.WriteToken(jsontext.String("group_id"))
 		h.WriteToken(jsontext.String(l.GroupID.String()))
 	}

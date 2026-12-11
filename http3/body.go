@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net/http"
 	"sync"
 
 	"github.com/sagernet/quic-go"
@@ -13,10 +12,10 @@ import (
 // Settingser allows waiting for and retrieving the peer's HTTP/3 settings.
 type Settingser interface {
 	// ReceivedSettings returns a channel that is closed once the peer's SETTINGS frame was received.
-	// The settings can be obtained from [Settingser.Settings] after the channel is closed.
+	// Settings can be obtained from the Settings method after the channel was closed.
 	ReceivedSettings() <-chan struct{}
 	// Settings returns the settings received on this connection.
-	// It is only valid to call this method after the channel returned by [Settingser.ReceivedSettings] is closed.
+	// It is only valid to call this function after the channel returned by ReceivedSettings was closed.
 	Settings() *Settings
 }
 
@@ -24,16 +23,15 @@ var errTooMuchData = errors.New("peer sent too much data")
 
 // The body is used in the requestBody (for a http.Request) and the responseBody (for a http.Response).
 type body struct {
-	str     *Stream
-	trailer *http.Header // the Trailer field of the http.Request or http.Response
+	str *Stream
 
 	remainingContentLength int64
 	violatedContentLength  bool
 	hasContentLength       bool
 }
 
-func newBody(str *Stream, contentLength int64, trailer *http.Header) *body {
-	b := &body{str: str, trailer: trailer}
+func newBody(str *Stream, contentLength int64) *body {
+	b := &body{str: str}
 	if contentLength >= 0 {
 		b.hasContentLength = true
 		b.remainingContentLength = contentLength
@@ -70,17 +68,7 @@ func (r *body) Read(b []byte) (int, error) {
 	if err := r.checkContentLengthViolation(); err != nil {
 		return n, err
 	}
-	// The peer ended the stream before sending as much content as it announced.
-	// There's nothing left to reset at this point, so only surface the error, like net/http does.
-	if err == io.EOF && r.hasContentLength && r.remainingContentLength > 0 {
-		return n, io.ErrUnexpectedEOF
-	}
-	if err == io.EOF {
-		if trailer := r.str.receivedTrailer(); trailer != nil {
-			*r.trailer = trailer
-		}
-	}
-	return n, err
+	return n, maybeReplaceError(err)
 }
 
 func (r *body) Close() error {
@@ -97,9 +85,9 @@ type requestBody struct {
 
 var _ io.ReadCloser = &requestBody{}
 
-func newRequestBody(str *Stream, contentLength int64, trailer *http.Header, connCtx context.Context, rcvdSettings <-chan struct{}, getSettings func() *Settings) *requestBody {
+func newRequestBody(str *Stream, contentLength int64, connCtx context.Context, rcvdSettings <-chan struct{}, getSettings func() *Settings) *requestBody {
 	return &requestBody{
-		body:         *newBody(str, contentLength, trailer),
+		body:         *newBody(str, contentLength),
 		connCtx:      connCtx,
 		rcvdSettings: rcvdSettings,
 		getSettings:  getSettings,
@@ -118,9 +106,9 @@ type hijackableBody struct {
 
 var _ io.ReadCloser = &hijackableBody{}
 
-func newResponseBody(str *Stream, contentLength int64, trailer *http.Header, done chan<- struct{}) *hijackableBody {
+func newResponseBody(str *Stream, contentLength int64, done chan<- struct{}) *hijackableBody {
 	return &hijackableBody{
-		body:    *newBody(str, contentLength, trailer),
+		body:    *newBody(str, contentLength),
 		reqDone: done,
 	}
 }
@@ -130,7 +118,7 @@ func (r *hijackableBody) Read(b []byte) (int, error) {
 	if err != nil {
 		r.requestDone()
 	}
-	return n, err
+	return n, maybeReplaceError(err)
 }
 
 func (r *hijackableBody) requestDone() {

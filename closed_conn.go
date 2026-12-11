@@ -5,7 +5,6 @@ import (
 	"net"
 	"sync/atomic"
 
-	"github.com/sagernet/quic-go/internal/udp"
 	"github.com/sagernet/quic-go/internal/utils"
 )
 
@@ -16,13 +15,13 @@ type closedLocalConn struct {
 	counter atomic.Uint32
 	logger  utils.Logger
 
-	sendPacket func(net.Addr, udp.PacketInfo)
+	sendPacket func(net.Addr, packetInfo)
 }
 
 var _ packetHandler = &closedLocalConn{}
 
 // newClosedLocalConn creates a new closedLocalConn and runs it.
-func newClosedLocalConn(sendPacket func(net.Addr, udp.PacketInfo), logger utils.Logger) packetHandler {
+func newClosedLocalConn(sendPacket func(net.Addr, packetInfo), logger utils.Logger) packetHandler {
 	return &closedLocalConn{
 		sendPacket: sendPacket,
 		logger:     logger,

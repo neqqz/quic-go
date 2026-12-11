@@ -102,18 +102,18 @@ func (h *ReceivedPacketHandler) GetAckFrame(encLevel protocol.EncryptionLevel, n
 	}
 }
 
-func (h *ReceivedPacketHandler) IsPotentiallyDuplicate(pn protocol.PacketNumber, space protocol.PacketNumberSpace) bool {
-	switch space {
-	case protocol.PacketNumberSpaceInitial:
+func (h *ReceivedPacketHandler) IsPotentiallyDuplicate(pn protocol.PacketNumber, encLevel protocol.EncryptionLevel) bool {
+	switch encLevel {
+	case protocol.EncryptionInitial:
 		if h.initialPackets != nil {
 			return h.initialPackets.IsPotentiallyDuplicate(pn)
 		}
-	case protocol.PacketNumberSpaceHandshake:
+	case protocol.EncryptionHandshake:
 		if h.handshakePackets != nil {
 			return h.handshakePackets.IsPotentiallyDuplicate(pn)
 		}
-	case protocol.PacketNumberSpaceAppData:
+	case protocol.Encryption0RTT, protocol.Encryption1RTT:
 		return h.appDataPackets.IsPotentiallyDuplicate(pn)
 	}
-	panic("unexpected packet number space")
+	panic("unexpected encryption level")
 }

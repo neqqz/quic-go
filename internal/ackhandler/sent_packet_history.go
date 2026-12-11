@@ -21,23 +21,25 @@ type sentPacketHistory struct {
 	highestPacketNumber protocol.PacketNumber
 }
 
-func newSentPacketHistory() *sentPacketHistory {
-	return &sentPacketHistory{
-		packets:             make([]*packet, 0, 32),
-		skippedPackets:      make([]protocol.PacketNumber, 0, maxSkippedPackets),
+func newSentPacketHistory(isAppData bool) *sentPacketHistory {
+	h := &sentPacketHistory{
 		highestPacketNumber: protocol.InvalidPacketNumber,
 		firstPacketNumber:   protocol.InvalidPacketNumber,
 	}
+	if isAppData {
+		h.packets = make([]*packet, 0, 32)
+		h.skippedPackets = make([]protocol.PacketNumber, 0, maxSkippedPackets)
+	} else {
+		h.packets = make([]*packet, 0, 6)
+	}
+	return h
 }
 
-func (h *sentPacketHistory) checkPacketNumberUse(pn protocol.PacketNumber) {
+func (h *sentPacketHistory) checkSequentialPacketNumberUse(pn protocol.PacketNumber) {
 	if h.highestPacketNumber != protocol.InvalidPacketNumber {
-		if pn <= h.highestPacketNumber {
-			panic("non-increasing packet number use")
+		if pn != h.highestPacketNumber+1 {
+			panic("non-sequential packet number use")
 		}
-	}
-	if len(h.packets) > 0 {
-		h.packets = append(h.packets, make([]*packet, pn-h.highestPacketNumber-1)...)
 	}
 	h.highestPacketNumber = pn
 	if len(h.packets) == 0 {
@@ -46,6 +48,10 @@ func (h *sentPacketHistory) checkPacketNumberUse(pn protocol.PacketNumber) {
 }
 
 func (h *sentPacketHistory) SkippedPacket(pn protocol.PacketNumber) {
+	h.checkSequentialPacketNumberUse(pn)
+	if len(h.packets) > 0 {
+		h.packets = append(h.packets, nil)
+	}
 	if len(h.skippedPackets) == maxSkippedPackets {
 		h.skippedPackets = slices.Delete(h.skippedPackets, 0, 1)
 	}
@@ -53,7 +59,7 @@ func (h *sentPacketHistory) SkippedPacket(pn protocol.PacketNumber) {
 }
 
 func (h *sentPacketHistory) SentPacket(pn protocol.PacketNumber, p *packet) {
-	h.checkPacketNumberUse(pn)
+	h.checkSequentialPacketNumberUse(pn)
 	h.packets = append(h.packets, p)
 	if p.Outstanding() {
 		h.numOutstanding++
@@ -61,8 +67,8 @@ func (h *sentPacketHistory) SentPacket(pn protocol.PacketNumber, p *packet) {
 }
 
 func (h *sentPacketHistory) SentPathProbePacket(pn protocol.PacketNumber, p *packet) {
-	h.checkPacketNumberUse(pn)
-	h.packets = append(h.packets, &packet{EncryptionLevel: p.EncryptionLevel, isPathProbePacket: true})
+	h.checkSequentialPacketNumberUse(pn)
+	h.packets = append(h.packets, &packet{isPathProbePacket: true})
 	h.pathProbePackets = append(h.pathProbePackets, packetWithPacketNumber{PacketNumber: pn, packet: p})
 }
 
@@ -92,13 +98,13 @@ func (h *sentPacketHistory) PathProbes() iter.Seq2[protocol.PacketNumber, *packe
 	}
 }
 
-// FirstOutstanding returns the first outstanding packet in the given packet number space.
-func (h *sentPacketHistory) FirstOutstanding(space protocol.PacketNumberSpace) (protocol.PacketNumber, *packet) {
+// FirstOutstanding returns the first outstanding packet.
+func (h *sentPacketHistory) FirstOutstanding() (protocol.PacketNumber, *packet) {
 	if !h.HasOutstandingPackets() {
 		return protocol.InvalidPacketNumber, nil
 	}
 	for i, p := range h.packets {
-		if p != nil && p.Outstanding() && p.EncryptionLevel.PacketNumberSpace() == space {
+		if p != nil && p.Outstanding() {
 			return h.firstPacketNumber + protocol.PacketNumber(i), p
 		}
 	}
@@ -204,10 +210,6 @@ func (h *sentPacketHistory) HasOutstandingPackets() bool {
 	return h.numOutstanding > 0
 }
 
-func (h *sentPacketHistory) FirstPacketNumber() protocol.PacketNumber {
-	return h.firstPacketNumber
-}
-
 func (h *sentPacketHistory) HasOutstandingPathProbes() bool {
 	return len(h.pathProbePackets) > 0
 }
@@ -223,6 +225,13 @@ func (h *sentPacketHistory) cleanupStart() {
 	}
 	h.packets = h.packets[:0]
 	h.firstPacketNumber = protocol.InvalidPacketNumber
+}
+
+func (h *sentPacketHistory) LowestPacketNumber() protocol.PacketNumber {
+	if len(h.packets) == 0 {
+		return protocol.InvalidPacketNumber
+	}
+	return h.firstPacketNumber
 }
 
 func (h *sentPacketHistory) DeclareLost(pn protocol.PacketNumber) {

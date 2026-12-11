@@ -11,9 +11,8 @@ import (
 )
 
 type statelessResetter struct {
-	mx  sync.Mutex
-	h   hash.Hash
-	buf [sha256.Size]byte // holds the connection ID, then the HMAC, avoiding allocations
+	mx sync.Mutex
+	h  hash.Hash
 }
 
 // newStatelessRetter creates a new stateless reset generator.
@@ -35,10 +34,9 @@ func (r *statelessResetter) GetStatelessResetToken(connID protocol.ConnectionID)
 	r.mx.Lock()
 	defer r.mx.Unlock()
 
-	n := copy(r.buf[:], connID.Bytes())
-	r.h.Write(r.buf[:n])
 	var token protocol.StatelessResetToken
-	copy(token[:], r.h.Sum(r.buf[:0]))
+	r.h.Write(connID.Bytes())
+	copy(token[:], r.h.Sum(nil))
 	r.h.Reset()
 	return token
 }

@@ -5,21 +5,20 @@ import (
 	"sync/atomic"
 
 	"github.com/sagernet/quic-go/internal/protocol"
-	"github.com/sagernet/quic-go/internal/udp"
 	"github.com/sagernet/quic-go/internal/utils"
 )
 
 // A sendConn allows sending using a simple Write() on a non-connected packet conn.
 type sendConn interface {
 	Write(b []byte, gsoSize uint16, ecn protocol.ECN) error
-	WriteTo([]byte, net.Addr, udp.PacketInfo) error
+	WriteTo([]byte, net.Addr, packetInfo) error
 	Close() error
 	LocalAddr() net.Addr
 	RemoteAddr() net.Addr
 	SetRemoteAddr(addr net.Addr)
-	ChangeRemoteAddr(addr net.Addr, info udp.PacketInfo)
+	ChangeRemoteAddr(addr net.Addr, info packetInfo)
 
-	capabilities() udp.Capabilities
+	capabilities() connCapabilities
 }
 
 type remoteAddrInfo struct {
@@ -28,7 +27,7 @@ type remoteAddrInfo struct {
 }
 
 type sconn struct {
-	udp.Conn
+	rawConn
 
 	localAddr net.Addr
 
@@ -45,12 +44,12 @@ type sconn struct {
 
 var _ sendConn = &sconn{}
 
-func newSendConn(c udp.Conn, remote net.Addr, info udp.PacketInfo, logger utils.Logger) *sconn {
+func newSendConn(c rawConn, remote net.Addr, info packetInfo, logger utils.Logger) *sconn {
 	localAddr := c.LocalAddr()
-	if info.Addr.IsValid() {
+	if info.addr.IsValid() {
 		if udpAddr, ok := localAddr.(*net.UDPAddr); ok {
 			addrCopy := *udpAddr
-			addrCopy.IP = info.Addr.AsSlice()
+			addrCopy.IP = info.addr.AsSlice()
 			localAddr = &addrCopy
 		}
 	}
@@ -60,7 +59,7 @@ func newSendConn(c udp.Conn, remote net.Addr, info udp.PacketInfo, logger utils.
 	l := len(oob)
 	oob = append(oob, make([]byte, 64)...)[:l]
 	sc := &sconn{
-		Conn:      c,
+		rawConn:   c,
 		localAddr: localAddr,
 		logger:    logger,
 	}
@@ -74,7 +73,7 @@ func newSendConn(c udp.Conn, remote net.Addr, info udp.PacketInfo, logger utils.
 func (c *sconn) Write(p []byte, gsoSize uint16, ecn protocol.ECN) error {
 	ai := c.remoteAddrInfo.Load()
 	err := c.writePacket(p, ai.addr, ai.oob, gsoSize, ecn)
-	if err != nil && udp.IsGSOError(err) {
+	if err != nil && isGSOError(err) {
 		// disable GSO for future calls
 		c.gotGSOError = true
 		if c.logger.Debug() {
@@ -95,27 +94,27 @@ func (c *sconn) Write(p []byte, gsoSize uint16, ecn protocol.ECN) error {
 
 func (c *sconn) writePacket(p []byte, addr net.Addr, oob []byte, gsoSize uint16, ecn protocol.ECN) error {
 	_, err := c.WritePacket(p, addr, oob, gsoSize, ecn)
-	if err != nil && !c.wroteFirstPacket && udp.IsPermissionError(err) {
+	if err != nil && !c.wroteFirstPacket && isPermissionError(err) {
 		_, err = c.WritePacket(p, addr, oob, gsoSize, ecn)
 	}
 	c.wroteFirstPacket = true
 	return err
 }
 
-func (c *sconn) WriteTo(b []byte, addr net.Addr, info udp.PacketInfo) error {
+func (c *sconn) WriteTo(b []byte, addr net.Addr, info packetInfo) error {
 	_, err := c.WritePacket(b, addr, info.OOB(), 0, protocol.ECNUnsupported)
 	return err
 }
 
-func (c *sconn) capabilities() udp.Capabilities {
-	capabilities := c.Capabilities()
+func (c *sconn) capabilities() connCapabilities {
+	capabilities := c.rawConn.capabilities()
 	if capabilities.GSO {
 		capabilities.GSO = !c.gotGSOError
 	}
 	return capabilities
 }
 
-func (c *sconn) ChangeRemoteAddr(addr net.Addr, info udp.PacketInfo) {
+func (c *sconn) ChangeRemoteAddr(addr net.Addr, info packetInfo) {
 	c.remoteAddrInfo.Store(&remoteAddrInfo{
 		addr: addr,
 		oob:  info.OOB(),

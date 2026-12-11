@@ -112,7 +112,7 @@ func patchClientRandomFromKeyShare(conn *utls.UQUICConn, spec *utls.ClientHelloS
 		return errors.New("quic: ClientRandomPrefixBind: ClientHello not built (no Random) after ApplyPreset")
 	}
 	var keyShareExt *utls.KeyShareExtension
-	for _, ext := range conn.Extensions() {
+	for _, ext := range spec.Extensions {
 		if ks, ok := ext.(*utls.KeyShareExtension); ok {
 			keyShareExt = ks
 			break
