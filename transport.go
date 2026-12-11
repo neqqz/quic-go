@@ -171,7 +171,7 @@ type Transport struct {
 
 	// PacketInterceptor is called with every datagram received on Conn, before PacketCodec.
 	// Returning true consumes the datagram. b is only valid during the call.
-	PacketInterceptor func(b []byte, addr net.Addr, info PacketInfo) bool
+	PacketInterceptor func(b []byte, addr net.Addr) bool
 
 	mutex       sync.Mutex
 	handlers    map[protocol.ConnectionID]packetHandler
@@ -456,10 +456,11 @@ func (t *Transport) init(allowZeroLengthConnIDs bool) error {
 		enableDF := true
 		maxReceivePacketSize := protocol.MaxReceivePacketSize
 		if t.PacketCodec != nil {
-			enableDF = t.PacketCodec.OneToOne()
+			var overhead, maxDatagramSize int
+			enableDF, overhead, maxDatagramSize = codecCaps(t.PacketCodec)
 			maxReceivePacketSize = max(
-				protocol.MaxReceivePacketSize+max(0, t.PacketCodec.Overhead()),
-				t.PacketCodec.MaxDatagramSize(),
+				protocol.MaxReceivePacketSize+max(0, overhead),
+				maxDatagramSize,
 			)
 		}
 		rawConn, err := udp.Wrap(t.Conn, enableDF, maxReceivePacketSize)

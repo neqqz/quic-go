@@ -15,6 +15,11 @@ type PacketCodec interface {
 	// Decode returns the QUIC packet carried by the datagram b received from addr, or false if
 	// there is none. It may decode in place and use the full capacity of b.
 	Decode(b []byte, addr net.Addr) ([]byte, bool)
+}
+
+// A PacketCodecCaps may optionally be implemented by a [PacketCodec].
+// Without it a codec is treated as not one-to-one, with no overhead and the default receive size.
+type PacketCodecCaps interface {
 	// Overhead returns the per-datagram byte overhead deducted from the DPLPMTUD ceiling when OneToOne is true.
 	Overhead() int
 	// MaxDatagramSize returns the maximum wire datagram size a peer may send, or 0 to size receive
@@ -24,10 +29,17 @@ type PacketCodec interface {
 	OneToOne() bool
 }
 
+func codecCaps(c PacketCodec) (oneToOne bool, overhead, maxDatagramSize int) {
+	if caps, ok := c.(PacketCodecCaps); ok {
+		return caps.OneToOne(), caps.Overhead(), caps.MaxDatagramSize()
+	}
+	return false, 0, 0
+}
+
 type codecConn struct {
 	udp.Conn
 	codec       PacketCodec
-	interceptor func(b []byte, addr net.Addr, info PacketInfo) bool
+	interceptor func(b []byte, addr net.Addr) bool
 }
 
 var _ udp.Conn = &codecConn{}
@@ -38,7 +50,7 @@ func (c *codecConn) ReadPacket() (udp.Packet, error) {
 		if err != nil || len(p.Data) == 0 {
 			return p, err
 		}
-		if c.interceptor != nil && c.interceptor(p.Data, p.RemoteAddr, p.Info) {
+		if c.interceptor != nil && c.interceptor(p.Data, p.RemoteAddr) {
 			p.Buffer.Release()
 			continue
 		}
@@ -49,7 +61,7 @@ func (c *codecConn) ReadPacket() (udp.Packet, error) {
 				continue
 			}
 			p.Data = data
-			if !c.codec.OneToOne() {
+			if oneToOne, _, _ := codecCaps(c.codec); !oneToOne {
 				p.ECN = protocol.ECNUnsupported
 			}
 		}
@@ -61,7 +73,7 @@ func (c *codecConn) WritePacket(b []byte, addr net.Addr, packetInfoOOB []byte, g
 	if c.codec == nil {
 		return c.Conn.WritePacket(b, addr, packetInfoOOB, gsoSize, ecn)
 	}
-	if !c.codec.OneToOne() {
+	if oneToOne, _, _ := codecCaps(c.codec); !oneToOne {
 		ecn = protocol.ECNUnsupported
 	}
 	err := c.codec.Encode(b, func(datagram []byte) error {
@@ -78,8 +90,8 @@ func (c *codecConn) Capabilities() udp.Capabilities {
 	capabilities := c.Conn.Capabilities()
 	if c.codec != nil {
 		capabilities.GSO = false
-		if c.codec.OneToOne() {
-			capabilities.PacketOverhead = protocol.ByteCount(max(0, c.codec.Overhead()))
+		if oneToOne, overhead, _ := codecCaps(c.codec); oneToOne {
+			capabilities.PacketOverhead = protocol.ByteCount(max(0, overhead))
 		} else {
 			capabilities.DF = false
 			capabilities.ECN = false
