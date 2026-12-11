@@ -56,9 +56,10 @@ func genericQUICClientHelloSpec(id utls.ClientHelloID, alpn []string) (*utls.Cli
 	spec.TLSVersMax = utls.VersionTLS13
 
 	var (
-		exts   []utls.TLSExtension
-		hasKS  bool
-		hasQTP bool
+		exts        []utls.TLSExtension
+		hasKS       bool
+		hasQTP      bool
+		hasPSKModes bool
 	)
 	for _, ext := range spec.Extensions {
 		switch e := ext.(type) {
@@ -96,23 +97,21 @@ func genericQUICClientHelloSpec(id utls.ClientHelloID, alpn []string) (*utls.Cli
 			hasKS = true
 		case *utls.QUICTransportParametersExtension:
 			hasQTP = true
+		case *utls.PSKKeyExchangeModesExtension:
+			hasPSKModes = true
 		}
 		exts = append(exts, ext)
 	}
 	if !hasKS {
 		return nil, errors.New("quic: uTLS fingerprint has no key_share extension")
 	}
+	if !hasPSKModes {
+		exts = append(exts, &utls.PSKKeyExchangeModesExtension{Modes: []uint8{utls.PskModeDHE}})
+	}
 	if !hasQTP {
 		exts = append(exts, &utls.QUICTransportParametersExtension{})
 	}
-	// A PSK offer needs psk_key_exchange_modes next to it; only browsers'
-	// TLS 1.3 hellos carry that, so skip the placeholder if the spec lacks it.
-	for _, ext := range exts {
-		if _, ok := ext.(*utls.PSKKeyExchangeModesExtension); ok {
-			exts = append(exts, &utls.UtlsPreSharedKeyExtension{})
-			break
-		}
-	}
+	exts = append(exts, &utls.UtlsPreSharedKeyExtension{})
 	spec.Extensions = exts
 	return &spec, nil
 }
