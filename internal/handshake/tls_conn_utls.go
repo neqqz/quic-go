@@ -112,7 +112,7 @@ func patchClientRandomFromKeyShare(conn *utls.UQUICConn, spec *utls.ClientHelloS
 		return errors.New("quic: ClientRandomPrefixBind: ClientHello not built (no Random) after ApplyPreset")
 	}
 	var keyShareExt *utls.KeyShareExtension
-	for _, ext := range spec.Extensions {
+	for _, ext := range conn.Extensions() {
 		if ks, ok := ext.(*utls.KeyShareExtension); ok {
 			keyShareExt = ks
 			break
@@ -166,7 +166,11 @@ func utlsConfigFromStd(c *tls.Config, cache utls.ClientSessionCache) (*utls.Conf
 	if c == nil {
 		return &utls.Config{MinVersion: utls.VersionTLS13, SessionTicketsDisabled: cache == nil, ClientSessionCache: cache, OmitEmptyPsk: true}, nil
 	}
-	if c.GetConfigForClient != nil || len(c.Certificates) > 0 || c.GetCertificate != nil {
+	if c.EncryptedClientHelloRejectionVerify != nil {
+		// Takes a crypto/tls ConnectionState, which uTLS will never produce.
+		return nil, errors.New("quic: tls.Config.EncryptedClientHelloRejectionVerify is not supported with ChromeParrot")
+	}
+	if c.GetConfigForClient != nil || c.GetCertificate != nil {
 		return nil, errors.New("quic: server-side tls.Config fields are not supported with ChromeParrot")
 	}
 
@@ -208,6 +212,9 @@ func utlsConfigFromStd(c *tls.Config, cache utls.ClientSessionCache) (*utls.Conf
 			})
 		}
 	}
+	for i := range c.Certificates {
+		uc.Certificates = append(uc.Certificates, utlsCertificateFromStd(&c.Certificates[i]))
+	}
 
 	if c.GetClientCertificate != nil {
 		get := c.GetClientCertificate
@@ -223,13 +230,8 @@ func utlsConfigFromStd(c *tls.Config, cache utls.ClientSessionCache) (*utls.Conf
 			if cert == nil {
 				return &utls.Certificate{}, nil
 			}
-			return &utls.Certificate{
-				Certificate:                 cert.Certificate,
-				PrivateKey:                  cert.PrivateKey,
-				OCSPStaple:                  cert.OCSPStaple,
-				SignedCertificateTimestamps: cert.SignedCertificateTimestamps,
-				Leaf:                        cert.Leaf,
-			}, nil
+			uCert := utlsCertificateFromStd(cert)
+			return &uCert, nil
 		}
 	}
 
@@ -239,6 +241,20 @@ func utlsConfigFromStd(c *tls.Config, cache utls.ClientSessionCache) (*utls.Conf
 		uc.EncryptedClientHelloConfigList = c.EncryptedClientHelloConfigList
 	}
 	return uc, nil
+}
+
+func utlsCertificateFromStd(cert *tls.Certificate) utls.Certificate {
+	uCert := utls.Certificate{
+		Certificate:                 cert.Certificate,
+		PrivateKey:                  cert.PrivateKey,
+		OCSPStaple:                  cert.OCSPStaple,
+		SignedCertificateTimestamps: cert.SignedCertificateTimestamps,
+		Leaf:                        cert.Leaf,
+	}
+	for _, scheme := range cert.SupportedSignatureAlgorithms {
+		uCert.SupportedSignatureAlgorithms = append(uCert.SupportedSignatureAlgorithms, utls.SignatureScheme(scheme))
+	}
+	return uCert
 }
 
 func signatureSchemesToStd(in []utls.SignatureScheme) []tls.SignatureScheme {
@@ -386,6 +402,7 @@ func (c *utlsQUICConn) ConnectionState() tls.ConnectionState {
 		VerifiedChains:              s.VerifiedChains,
 		SignedCertificateTimestamps: s.SignedCertificateTimestamps,
 		OCSPResponse:                s.OCSPResponse,
+		ECHAccepted:                 s.ECHAccepted,
 	}
 }
 

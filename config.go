@@ -22,6 +22,13 @@ func (c *Config) maxRetryTokenAge() time.Duration {
 	return c.handshakeTimeout()
 }
 
+func (c *Config) initialPacketSize() protocol.ByteCount {
+	if c.InitialPacketSize == 0 {
+		return protocol.InitialPacketSize
+	}
+	return protocol.ByteCount(c.InitialPacketSize)
+}
+
 func validateConfig(config *Config) error {
 	if config == nil {
 		return nil
@@ -68,6 +75,7 @@ func validateConfig(config *Config) error {
 
 // populateConfig populates fields in the quic.Config with their default values, if none are set
 // it may be called with nil
+// InitialPacketSize keeps zero to distinguish the default from an explicit packet-size floor.
 func populateConfig(config *Config) *Config {
 	if config == nil {
 		config = &Config{}
@@ -112,30 +120,6 @@ func populateConfig(config *Config) *Config {
 	} else if maxIncomingUniStreams < 0 {
 		maxIncomingUniStreams = 0
 	}
-	initialPacketSize := config.InitialPacketSize
-	if initialPacketSize == 0 {
-		initialPacketSize = protocol.InitialPacketSize
-	}
-	enableDatagrams := config.EnableDatagrams
-	omitMaxDatagramFrameSize := config.OmitMaxDatagramFrameSize
-	if config.ChromeParrot {
-		// Chrome always advertises DATAGRAM support, so enable it and never omit
-		// the transport parameter; leaving it out would be one parameter short of
-		// Chrome's set.
-		enableDatagrams = true
-		omitMaxDatagramFrameSize = false
-		// Chrome pins these, so anything the caller asked for is overridden.
-		idleTimeout = chromeMaxIdleTimeout
-		initialStreamReceiveWindow = chromeInitialMaxStreamData
-		initialConnectionReceiveWindow = chromeInitialMaxData
-		maxIncomingStreams = chromeMaxIncomingStreams
-		maxIncomingUniStreams = chromeMaxIncomingUniStreams
-		initialPacketSize = chromeInitialPacketSize
-		// The auto-tuning ceilings must not sit below the starting windows.
-		maxStreamReceiveWindow = max(maxStreamReceiveWindow, initialStreamReceiveWindow)
-		maxConnectionReceiveWindow = max(maxConnectionReceiveWindow, initialConnectionReceiveWindow)
-	}
-
 	return &Config{
 		GetConfigForClient:               config.GetConfigForClient,
 		Versions:                         versions,
@@ -149,11 +133,12 @@ func populateConfig(config *Config) *Config {
 		AllowConnectionWindowIncrease:    config.AllowConnectionWindowIncrease,
 		MaxIncomingStreams:               maxIncomingStreams,
 		MaxIncomingUniStreams:            maxIncomingUniStreams,
+		RequireStreamCreditRelease:       config.RequireStreamCreditRelease,
 		TokenStore:                       config.TokenStore,
-		EnableDatagrams:                  enableDatagrams,
-		OmitMaxDatagramFrameSize:         omitMaxDatagramFrameSize,
+		EnableDatagrams:                  config.EnableDatagrams,
+		OmitMaxDatagramFrameSize:         config.OmitMaxDatagramFrameSize,
 		AssumePeerMaxDatagramFrameSize:   config.AssumePeerMaxDatagramFrameSize,
-		InitialPacketSize:                initialPacketSize,
+		InitialPacketSize:                config.InitialPacketSize,
 		DisablePathMTUDiscovery:          config.DisablePathMTUDiscovery,
 		EnableStreamResetPartialDelivery: config.EnableStreamResetPartialDelivery,
 		Allow0RTT:                        config.Allow0RTT,
